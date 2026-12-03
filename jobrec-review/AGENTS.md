@@ -854,3 +854,79 @@ choices) — all three AlterFields combined in one migration with a `RunPython` 
   → M2M + legacy mirrors + `doc_no`, `range_field` prefill, ASCII-hyphen containment). Existing
   `/tmp/opencode/smoke_readings.py` (42) still green; `parse_range` edge-case table passes;
   `manage.py check` clean; `makemigrations --check` → no changes.
+
+## Follow-up (standalone E&I Lab run — live reload, self-contained static assets)
+
+- **Standalone dev server**: the lab runs natively via `manage.py runserver` (not mounted through
+  `integrated_app.py`) with a project venv `.venv-jobrec`. Start:
+  `$env:PYTHONPATH = (Resolve-Path '..').Path; .\.venv-jobrec\Scripts\python.exe manage.py runserver 127.0.0.1:8000`.
+  `PYTHONPATH` must include the project root because `core/integrated_auth.py` imports
+  `app.modules.integrated_accounts`.
+- **Live reload**: `django-browser-reload` added to `requirements.txt`; app + middleware + `__reload__/`
+  URL are DEBUG-gated in `jobrec/settings.py` / `jobrec/urls.py`. `StatReloader` restarts on Python
+  edits and open browser pages refresh automatically on template/static edits.
+- **Self-contained static assets**: `breadcrumbs.css/js` and `record-removal.css/js` previously only
+  existed in FlowLab Pro's Flask `static/` folder, so standalone runs 404'd. Copies now live in
+  `core/static/core/`, and `base.html` / `partials/breadcrumbs.html` reference them via `{% static %}`.
+- **`/health` probe**: `jobrec/urls.py` now answers `GET /health` with
+  `{"status": "ok", "service": "ei-lab"}` (unauthenticated) for liveness checks.
+- **Local admin account**: `Diviefavour` / `1234` — Django superuser + `Personnel` profile with the
+  `Administrator` role (role holds all permissions); superusers bypass permission gates.
+- **Verification**: login via browser → dashboard renders, console clean, 16-page render sweep all 200,
+  `/health` 200, auto-reload observed after a template edit. `manage.py check` clean.
+
+## Follow-up (template-agnostic certificate extraction — Equipment Logs)
+
+- **No template required**: the Equipment Logs upload now works on ANY certificate PDF/DOCX/Excel/CSV
+  without requiring a pre-uploaded template. If a template exists and matches, its columns/activities
+  are used for pre-filling; otherwise generic field detection runs automatically.
+- **Fuzzy label matching**: `core/cert_extract.py::_fuzzy_find_label_value` uses `difflib.SequenceMatcher`
+  (threshold 0.78) to catch OCR typos and variant spellings not in the synonym list (e.g. `Serail Number`
+  → `Serial Number`, `Model Numeber` → `Model Number`). Exact/regex matching is tried first (confidence
+  1.0), fuzzy fallback returns a confidence score (0.0–1.0).
+- **Per-field confidence**: `extract_certificate()` returns `field_confidence` dict. The Review UI shows
+  a "Verify low-confidence fields" section flagging anything below 0.8.
+- **Generic table detection**: `extract_table()` with no template columns detects the best table in the
+  document and uses its header row as column names (or `Column N`), so test-data tables work on any
+  certificate format.
+- **Fixed cross-field contamination**: removed `\n` from `_SEPARATOR` intra-word joining to prevent
+  "Certificate" on one line matching "Number" on another; removed `#` and standalone `Model` from
+  synonym lists; removed `Certificate Serial` synonym that caused false cert-number matches.
+- **Generic template creation**: when saving a record with no matched template, a generic "Untitled
+  Certificate" template is auto-created with the extracted columns/activities.
+- Files changed: `core/cert_extract.py`, `core/cert_sheet.py`, `core/equipment_logs.py`,
+  `core/templates/core/equipment_logs/review.html`, `core/static/core/equipment-logs.css`.
+- `manage.py check` clean; `makemigrations --check` clean; no console errors in browser.
+
+## Follow-up (Equipment Logs — template-agnostic extraction, user template selection, no preview)
+
+### Issue 1 — User template selection (mandatory)
+- `equipment_logs.upload()` now requires `template` from POST — user must select a template from the dropdown before uploading.
+- `upload_step1.html` shows a `<select name="template" required>` with all stored templates. Auto-matching removed entirely.
+- Upload is blocked with a clear error if no template is selected.
+
+### Issue 2 — Preview removed
+- Review flow is now: Upload → Review & fix → Save to log (3 steps, no Preview).
+- `review.html` simplified: removed the certificate viewer pane, removed the `mode == 'preview'` logic, removed the "Preview →" button.
+- Only the "Done ✓" button remains, opening the caution modal ("Are you sure? The certificate file will not be kept after saving…") with "Yes, Done" to confirm.
+- Steps indicator shows: 1 · Upload · 2 · Review & fix · 3 · Save to log.
+
+### Issue 3 — Extraction improved
+- `cert_extract.py::_find_label_value` now tries all exact-match candidates, scores them, and picks the best (not just the first).
+- Added `_value_looks_like_label()` cross-contamination guard: if an extracted value looks like another label (e.g. "Number: SN-12345" captured as certificate_no), it's rejected.
+- `cert_extract.py::_fuzzy_find_label_value` accepts `all_candidates` and rejects cross-matches too.
+- Fuzzy matching threshold 0.78 catches OCR typos (`Serail Number` → `Serial Number`, `Model Numeber` → `Model Number`) with 0.92–0.96 confidence.
+- Clean text matches at 1.0 confidence.
+- `extract_fields()` builds `all_candidates` from all label synonyms for cross-match validation.
+
+### Issue 4 — Upload restrictions removed
+- Removed the template match score threshold (0.5) that blocked uploads when no template matched well.
+- Upload now always proceeds when: a file is provided, file type is supported, file is under 20 MB, and a template is selected.
+- Removed `match_template()` auto-selection logic entirely — user picks the template.
+
+### Files changed
+- `core/equipment_logs.py` — upload view requires template selection; review view simplified (no preview mode)
+- `core/cert_extract.py` — fuzzy matching with cross-match protection, better scoring, all_candidates validation
+- `core/templates/core/equipment_logs/upload_step1.html` — template dropdown (required), 3-step indicator
+- `core/templates/core/equipment_logs/review.html` — no preview pane/button, Done + caution modal only
+- `manage.py check` clean; `makemigrations --check` clean; no console errors in browser.

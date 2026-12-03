@@ -5026,4 +5026,4 @@ from app.modules.flow_workspaces import register as register_flow_workspaces
 register_flow_workspaces(app)
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=True)
+    app.run(host="0.0.0.0", port=5000, debug=True)
