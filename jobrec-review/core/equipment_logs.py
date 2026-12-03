@@ -252,6 +252,12 @@ def upload(request):
         # Run the full extraction pipeline automatically against the template.
         extraction = extract_certificate(str(staged), file.name or f'certificate{suffix}', template)
 
+        # Reject scanned PDFs with no readable text — do not guess values.
+        if extraction.get('provider') == 'pdf-scanned-no-ocr' or extraction.get('text_length', 0) == 0:
+            _clear_upload(request)
+            messages.error(request, 'This PDF is a scan and has no readable text. Upload the Word version.')
+            return redirect('equipment_log_upload')
+
         # Populate the template workbook with matched values.
         wb, out_filename, filled_count = populate_template_workbook(template, extraction['field_matches'])
 

@@ -913,6 +913,8 @@ def extract_certificate(path, filename, template):
     # Combine tables from the reader with text-detected tables for column matching
     all_tables = list(tables) + _tables_from_text(text)
 
+    result = {}
+
     # If DOCX, use cert_fields module for extraction
     suffix = Path(filename or path).suffix.lower()
     if suffix == '.docx':
