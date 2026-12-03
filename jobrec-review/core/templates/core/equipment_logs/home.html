@@ -1,6 +1,18 @@
 {% extends 'core/base.html' %}{% block title %}Equipment Logs{% endblock %}{% block content %}{% url 'dashboard' as back_href %}{% include 'core/partials/back_link.html' %}
 <header class="ei-register-heading"><div><p class="ei-register-eyebrow">E&amp;I Laboratory · Certificate Records</p><h1>Equipment Logs</h1></div>
-<div class="el-actions"><a class="ei-records-primary" href="{% url 'equipment_log_upload' %}">Upload certificate</a><a class="ei-records-primary el-ghost" href="{% url 'equipment_log_template_upload' %}">Upload template</a></div></header>
+<div class="el-actions"><a class="ei-records-primary" href="{% url 'equipment_log_upload' %}">Upload certificate</a><a class="ei-records-primary el-ghost" href="{% url 'equipment_log_template_upload' %}">Upload template</a><button type="button" class="ei-records-primary el-ghost" onclick="document.getElementById('el-year-dialog').showModal()">New year folder</button></div></header>
+<dialog id="el-year-dialog" style="border:1px solid #c9dce5;border-radius:12px;padding:20px;min-width:300px">
+  <form method="post" action="{% url 'equipment_log_year_create' %}">
+    {% csrf_token %}
+    <h3 style="margin:0 0 10px">New year folder</h3>
+    <label style="font-size:12px;font-weight:700">Year</label>
+    <input type="number" name="year" min="2000" max="2100" required placeholder="e.g. 2027" style="display:block;width:100%;box-sizing:border-box;margin:6px 0 14px;min-height:38px;padding:8px 11px;border:1px solid #c9dce5;border-radius:8px">
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="ei-records-primary el-ghost" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" class="ei-records-primary">Create</button>
+    </div>
+  </form>
+</dialog>
 <style>
     .el-actions { display: flex; gap: 10px; flex-wrap: wrap; }
     .el-ghost { background: var(--card, #fff) !important; color: #087a80 !important; border: 1px solid #c9dce5 !important; }
@@ -14,11 +26,19 @@
 </style>
 <section class="el-folders" aria-label="Equipment log folders">
     {% for card in year_cards %}
+    <div class="el-folder-wrap" style="position:relative">
     <a class="el-folder" href="{% url 'equipment_log_year' card.year %}">
         <span class="el-folder-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
         <span class="el-year">{{ card.year }}</span>
         <small>{{ card.types }} equipment type{{ card.types|pluralize }} · {{ card.certificates }} certificate{{ card.certificates|pluralize }}</small>
     </a>
+    {% if card.deletable %}
+    <form method="post" action="{% url 'equipment_log_year_delete' card.year %}" style="position:absolute;top:8px;right:8px">
+      {% csrf_token %}
+      <button type="submit" title="Delete empty folder" onclick="return confirm('Delete the empty {{ card.year }} folder?')" style="border:0;background:transparent;color:#b3261e;font-size:18px;cursor:pointer">&times;</button>
+    </form>
+    {% endif %}
+    </div>
     {% endfor %}
     <a class="el-folder el-template-folder" href="{% url 'equipment_log_templates' %}">
         <span class="el-folder-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 13h6M9 17h6"/></svg></span>

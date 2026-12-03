@@ -312,6 +312,17 @@ class EquipmentCertificateTemplate(ActorRecord):
         return self.name
 
 
+class EquipmentLogYear(ActorRecord):
+    """A year folder created by hand, so a year can exist before it has certificates."""
+    year = models.PositiveIntegerField(unique=True)
+
+    class Meta:
+        ordering = ['-year']
+
+    def __str__(self):
+        return str(self.year)
+
+
 class EquipmentCertificateRecord(ActorRecord):
     PASS_FAIL = [('pass', 'Pass'), ('fail', 'Fail')]
 

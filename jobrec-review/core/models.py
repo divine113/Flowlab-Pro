@@ -1274,4 +1274,4 @@ from .workflow_models import (CalibrationLogTemplate, JobUUT, JobSubmission, Job
     JobScheduleRevision, JobDocument, TechnicalRecord, TechnicalRecordRevision,
     PersonnelEvidence, PersonnelCompetency, PersonnelAuthorization,
     PersonnelProfileRevision, PersonnelCorrectionRequest, PersonnelReviewReminder, CAPARecord, CAPADocument, EquipmentRecord, WorkflowAudit, AdminAccountLink, AdministrativeArchive,
-    EquipmentCertificateTemplate, EquipmentCertificateRecord)
+    EquipmentCertificateTemplate, EquipmentCertificateRecord, EquipmentLogYear)

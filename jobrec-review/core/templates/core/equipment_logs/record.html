@@ -1,0 +1,61 @@
+{% extends 'core/base.html' %}{% load static %}{% block title %}{{ selected.file_name }} · {{ template.name }} · {{ year }}{% endblock %}{% block content %}{% url 'equipment_log_type' year template.pk as back_href %}{% include 'core/partials/back_link.html' %}
+<header class="ei-register-heading"><div><p class="ei-register-eyebrow"><a href="{% url 'equipment_logs_home' %}" style="color:inherit">Equipment Logs</a> · <a href="{% url 'equipment_log_year' year %}" style="color:inherit">{{ year }}</a> · <a href="{% url 'equipment_log_type' year template.pk %}" style="color:inherit">{{ template.name }}</a></p><h1>{{ selected.file_name|default:selected.serial_no }}</h1></div>
+<div style="color:var(--mu,#5d7080);margin-bottom:8px">{{ template.name }} · {{ year }} calibration</div>
+
+<div id="el-grid">{{ sheet_html }}</div>
+
+{% if unlock %}
+<div class="el-editnote" style="margin-top:14px">Editing unlocked. Every change is recorded in the change history below.</div>
+<form method="post" action="{% url 'equipment_log_record_update' selected.pk %}" id="el-edit-form" style="margin-top:10px">
+    {% csrf_token %}
+    <input type="hidden" name="rows_json" value="[]">
+    <div id="el-grid-edit">{{ sheet_html }}</div>
+    <div class="el-conclusion-strip" style="margin-top:10px">
+        <label for="f-res">Conclusion</label>
+        <select id="f-res" name="conclusion">
+            <option value="" {% if not selected.conclusion %}selected{% endif %}>—</option>
+            <option value="pass" {% if selected.conclusion == 'pass' %}selected{% endif %}>Pass</option>
+            <option value="fail" {% if selected.conclusion == 'fail' %}selected{% endif %}>Fail</option>
+        </select>
+        <button type="button" class="el-mini" onclick="EquipmentLogs.addRow('el-grid-edit')">+ Row</button>
+        <button type="submit" class="ei-records-primary">Done editing</button>
+        <a class="el-mini" href="{% url 'equipment_log_record_download' selected.pk %}">Download this sheet</a>
+    </div>
+</form>
+{% else %}
+<div class="el-actions" style="margin-top:14px; gap:10px; flex-wrap:wrap;">
+    <a class="el-mini" href="{% url 'equipment_log_record_download' selected.pk %}">Download this sheet</a>
+    <form method="post" action="{% url 'equipment_log_unlock' selected.pk %}" class="el-unlock" style="margin-top:10px">
+        {% csrf_token %}
+        <b>Edit record</b>
+        <p style="margin:4px 0 8px;color:var(--mu,#5d7080);font-size:12px">Saved records are controlled. State why you need to edit this one.</p>
+        <textarea name="reason" rows="2" required placeholder="e.g. Serial number typed wrongly"></textarea>
+        <div style="margin-top:8px"><button type="submit" class="ei-records-primary">Unlock for editing</button></div>
+    </form>
+    <form method="post" action="{% url 'equipment_log_record_delete' selected.pk %}" class="el-unlock" style="margin-top:10px">
+        {% csrf_token %}
+        <b style="color:#b3261e">Delete record</b>
+        <p style="margin:4px 0 8px;color:var(--mu,#5d7080);font-size:12px">This cannot be undone. The certificate record will be removed from the log.</p>
+        <div style="margin-top:8px"><button type="submit" class="el-mini" style="color:#b3261e;border-color:#b3261e" onclick="return confirm('Are you sure you want to delete this log record? This cannot be undone.')">Delete record</button></div>
+    </form>
+</div>
+{% endif %}
+
+<div class="el-history" style="margin-top:16px">
+    <b>Change history</b>
+    <ul>
+        {% for entry in selected.change_history reversed %}<li>{{ entry.when|slice:':19' }} · {{ entry.who }} · {{ entry.reason }}</li>{% empty %}<li>No changes since this record was saved.</li>{% endfor %}
+    </ul>
+</div>
+
+<div style="margin-top:16px; display:flex; gap:10px; align-items:center; font-size:13px; color:var(--mu,#5d7080);">
+    <span>Record {{ position }} of {{ total }}</span>
+    {% if prev_pk %}<a href="{% url 'equipment_log_record' prev_pk %}" class="el-mini" style="padding:4px 10px;">← Prev</a>{% endif %}
+    {% if next_pk %}<a href="{% url 'equipment_log_record' next_pk %}" class="el-mini" style="padding:4px 10px;">Next →</a>{% endif %}
+</div>
+
+{% if unlock %}
+<script src="{% static 'core/js/equipment_logs.js' %}"></script>
+<script>EquipmentLogs.bindSerializer('el-grid-edit', 'el-edit-form');</script>
+{% endif %}
+{% endblock %}

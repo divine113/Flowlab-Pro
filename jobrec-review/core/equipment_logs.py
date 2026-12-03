@@ -12,26 +12,27 @@ import functools
 import json
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, date
 from pathlib import Path
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
+from django.core.paginator import Paginator
 from django.core.exceptions import PermissionDenied
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
-from django.db.models import Count
+from django.db.models import Count, Max
 
 from . import ei_workflow as service
 from .auth_utils import is_administrator
 from .cert_extract import extract_certificate, populate_template_workbook, _parse_iso_date
 from .cert_sheet import label_slug
 from .cert_xlsx import workbook_bytes
-from .models import CompanyProfile, EquipmentCertificateRecord, EquipmentCertificateTemplate, Primary
+from .models import CompanyProfile, EquipmentCertificateRecord, EquipmentCertificateTemplate, EquipmentLogYear, Primary
 
 TMP_DIR = Path(settings.EI_PRIVATE_STORAGE_ROOT) / 'tmp' / 'cert_upload'
 SESSION_KEY = 'equipment_log_upload'
@@ -52,6 +53,39 @@ def _admin_required(view):
             raise PermissionDenied('Equipment Logs is restricted to administrators.')
         return view(request, *args, **kwargs)
     return wrapper
+
+
+def _fv(record, *keys):
+    values = record.field_values or {}
+    for key in keys:
+        value = values.get(key)
+        if value not in (None, ''):
+            return str(value).strip()
+    return ''
+
+
+def _record_date(record):
+    """The test date as written on the certificate (e.g. '19th May, 2026'); falls back to the saved column."""
+    raw = _fv(record, 'test_date')
+    if raw:
+        cleaned = re.sub(r'(?<=\d)(st|nd|rd|th)\b', '', raw, flags=re.I).replace(',', '').strip()
+        for fmt in ('%d %B %Y', '%d %b %Y', '%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y', '%B %d %Y'):
+            try:
+                return datetime.strptime(cleaned, fmt).date()
+            except ValueError:
+                continue
+    return record.test_date
+
+
+def _record_row(record):
+    return {
+        'record': record,
+        'model': _fv(record, 'model_number', 'model', 'model_no') or record.model,
+        'serial': _fv(record, 'serial_tag_number', 'serial_number', 'serial_no', 'serial_tag_no') or record.serial_no,
+        'manufacturer': _fv(record, 'manufacturer'),
+        'tested_by': _fv(record, 'tested_by', 'calibrated_by'),
+        'date': _record_date(record),
+    }
 
 
 def _cache_key(token):
@@ -132,23 +166,57 @@ def _logo_path():
 @_admin_required
 def home(request):
     records = EquipmentCertificateRecord.objects.all()
-    years = list(records.values_list('year', flat=True).distinct().order_by('-year'))
     current_year = timezone.localdate().year
-    if current_year not in years:
-        years = sorted({*years, current_year}, reverse=True)
+    record_years = set(records.values_list('year', flat=True).distinct())
+    created_years = set(EquipmentLogYear.objects.values_list('year', flat=True))
+    years = sorted(record_years | created_years | {current_year}, reverse=True)
     year_cards = []
     for year in years:
         year_records = records.filter(year=year)
+        count = year_records.count()
         year_cards.append({
             'year': year,
             'types': year_records.values('template').distinct().count(),
-            'certificates': year_records.count(),
+            'certificates': count,
+            'deletable': count == 0 and year in created_years and year != current_year,
         })
     return render(request, 'core/equipment_logs/home.html', {
         'year_cards': year_cards,
         'template_count': EquipmentCertificateTemplate.objects.count(),
         'page_title': 'Equipment Logs',
     })
+
+
+@_admin_required
+def create_year(request):
+    if request.method != 'POST':
+        raise Http404()
+    try:
+        year = int((request.POST.get('year') or '').strip())
+    except ValueError:
+        year = None
+    if year is None or not 2000 <= year <= 2100:
+        messages.error(request, 'Enter a valid 4-digit year.')
+    elif (year == timezone.localdate().year or EquipmentLogYear.objects.filter(year=year).exists()
+          or EquipmentCertificateRecord.objects.filter(year=year).exists()):
+        messages.info(request, f'The {year} folder already exists.')
+    else:
+        EquipmentLogYear.objects.create(year=year, created_by=request.user, actor_name=request.user.username)
+        messages.success(request, f'{year} folder created.')
+    return redirect('equipment_logs_home')
+
+
+@_admin_required
+def delete_year(request, year):
+    if request.method != 'POST':
+        raise Http404()
+    year = int(year)
+    if EquipmentCertificateRecord.objects.filter(year=year).exists():
+        messages.error(request, f'{year} has certificates and cannot be deleted.')
+    else:
+        EquipmentLogYear.objects.filter(year=year).delete()
+        messages.info(request, f'{year} folder deleted.')
+    return redirect('equipment_logs_home')
 
 
 # ----------------------------------------------------------------- step 1: upload
@@ -458,13 +526,17 @@ def review(request, token):
 @_admin_required
 def year_view(request, year):
     year = int(year)
+    search = (request.GET.get('search') or '').strip()
     records = EquipmentCertificateRecord.objects.filter(year=year)
+    if search:
+        records = records.filter(template_name__icontains=search)
     types = list(records.values('template', 'template_name')
-                 .annotate(certificates=Count('pk'))
+                 .annotate(certificates=Count('pk'), last_added=Max('created_at'))
                  .order_by('template_name'))
     return render(request, 'core/equipment_logs/year.html', {
         'year': year,
         'types': types,
+        'search': search,
         'page_title': f'Equipment Logs {year}',
     })
 
@@ -473,37 +545,87 @@ def year_view(request, year):
 def type_view(request, year, template_pk):
     year = int(year)
     template = get_object_or_404(EquipmentCertificateTemplate, pk=template_pk)
-    records = list(EquipmentCertificateRecord.objects.filter(year=year, template=template).order_by('file_name'))
-    selected_file = request.GET.get('file')
-    selected = None
-    for record in records:
-        if record.file_name == (selected_file or '') or (selected is None and not selected_file):
-            selected = record
-            break
-    unlock_flag = f'equipment_log_unlock_{template.pk}_{year}_{selected.pk}' if selected else None
-    unlock = bool(request.session.get(unlock_flag)) if selected else False
-    sheet_html = ''
-    if selected:
-        from .cert_sheet import render_sheet, load_sheet
-        with template.original_file.open('rb') as handle:
-            ws = load_sheet(handle, None)
-            sheet_html = render_sheet(
-                ws, editable=unlock,
-                values={
-                    'activities': selected.field_values or {},
-                    'rows': selected.rows or [],
-                    'columns': list(template.columns or []),
-                },
-            )
+    qs = EquipmentCertificateRecord.objects.filter(year=year, template=template).order_by('file_name')
+
+    legacy = request.GET.get('file')          # old bookmarks: ?file=DM-003.docx
+    if legacy:
+        match = qs.filter(file_name=legacy).first()
+        if match:
+            return redirect('equipment_log_record', record_pk=match.pk)
+
+    all_rows = [_record_row(r) for r in qs]
+    options = {
+        'models': sorted({r['model'] for r in all_rows if r['model']}),
+        'manufacturers': sorted({r['manufacturer'] for r in all_rows if r['manufacturer']}),
+        'testers': sorted({r['tested_by'] for r in all_rows if r['tested_by']}),
+    }
+    f = {k: (request.GET.get(k) or '').strip() for k in
+         ('search', 'model', 'manufacturer', 'tested_by', 'date_from', 'date_to')}
+    d_from = _parse_iso_date(f['date_from']) if f['date_from'] else None
+    d_to = _parse_iso_date(f['date_to']) if f['date_to'] else None
+
+    rows = []
+    for r in all_rows:
+        if f['search']:
+            hay = ' '.join([r['record'].file_name, r['serial'], r['model']]).lower()
+            if f['search'].lower() not in hay:
+                continue
+        if f['model'] and r['model'] != f['model']:
+            continue
+        if f['manufacturer'] and r['manufacturer'] != f['manufacturer']:
+            continue
+        if f['tested_by'] and r['tested_by'] != f['tested_by']:
+            continue
+        if d_from and (not r['date'] or r['date'] < d_from):
+            continue
+        if d_to and (not r['date'] or r['date'] > d_to):
+            continue
+        rows.append(r)
+    rows.sort(key=lambda r: r['date'] or date.min, reverse=True)   # newest first
+
+    page_obj = Paginator(rows, 25).get_page(request.GET.get('page'))
+    params = request.GET.copy()
+    params.pop('page', None)
     return render(request, 'core/equipment_logs/type.html', {
+        'year': year, 'template': template, 'page_obj': page_obj, 'f': f,
+        'options': options, 'base_qs': params.urlencode(), 'total': len(all_rows),
+        'page_title': f'{template.name} · {year}',
+    })
+
+
+@_admin_required
+def record_view(request, record_pk):
+    selected = get_object_or_404(EquipmentCertificateRecord, pk=record_pk)
+    template = selected.template
+    year = selected.year
+    unlock_flag = f'equipment_log_unlock_{template.pk}_{year}_{selected.pk}'
+    unlock = bool(request.session.get(unlock_flag))
+    from .cert_sheet import render_sheet, load_sheet
+    with template.original_file.open('rb') as handle:
+        ws = load_sheet(handle, None)
+        sheet_html = render_sheet(
+            ws, editable=unlock,
+            values={
+                'activities': selected.field_values or {},
+                'rows': selected.rows or [],
+                'columns': list(template.columns or []),
+            },
+        )
+    ids = list(EquipmentCertificateRecord.objects.filter(year=year, template=template)
+               .order_by('file_name').values_list('pk', flat=True))
+    idx = ids.index(selected.pk)
+    return render(request, 'core/equipment_logs/record.html', {
         'year': year,
         'template': template,
-        'records': records,
         'selected': selected,
         'unlock': unlock,
-        'activity_pairs': _activity_pairs(list(template.activities or []), selected.field_values) if selected else [],
+        'activity_pairs': _activity_pairs(list(template.activities or []), selected.field_values),
         'sheet_html': sheet_html,
-        'page_title': f'{template.name} · {year}',
+        'prev_pk': ids[idx - 1] if idx > 0 else None,
+        'next_pk': ids[idx + 1] if idx < len(ids) - 1 else None,
+        'position': idx + 1,
+        'total': len(ids),
+        'page_title': f'{selected.file_name} · {template.name} · {year}',
     })
 
 
@@ -525,9 +647,7 @@ def unlock_record(request, record_pk):
         request.session[f'equipment_log_reason_{record.pk}'] = reason
         request.session.modified = True
         messages.info(request, 'Editing unlocked. Remember: every change is recorded.')
-    return redirect('%s?file=%s' % (
-        reverse('equipment_log_type', kwargs={'year': record.year, 'template_pk': record.template_id}),
-        record.file_name))
+    return redirect('equipment_log_record', record_pk=record.pk)
 
 
 @_admin_required
@@ -538,7 +658,7 @@ def update_record(request, record_pk):
     flag = f'equipment_log_unlock_{record.template_id}_{record.year}_{record.pk}'
     if not request.session.get(flag):
         messages.error(request, 'The record is locked. State a reason to edit it.')
-        return redirect('equipment_log_type', year=record.year, template_pk=record.template_id)
+        return redirect('equipment_log_record', record_pk=record.pk)
     template = record.template
     from .cert_extract import _parse_iso as _parse_iso
     values = _values_from_post_auto(request, template)
@@ -566,9 +686,7 @@ def update_record(request, record_pk):
     service.audit(request.user, None, 'equipment_certificate_edited',
                   after={'record': record.pk, 'reason': reason})
     messages.success(request, 'Record updated and history logged.')
-    return redirect('%s?file=%s' % (
-        reverse('equipment_log_type', kwargs={'year': record.year, 'template_pk': record.template_id}),
-        record.file_name))
+    return redirect('equipment_log_record', record_pk=record.pk)
 
 
 def _values_from_post_auto(request, template):
