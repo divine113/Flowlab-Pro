@@ -614,12 +614,27 @@ def record_view(request, record_pk):
     ids = list(EquipmentCertificateRecord.objects.filter(year=year, template=template)
                .order_by('file_name').values_list('pk', flat=True))
     idx = ids.index(selected.pk)
+    activity_pairs_value = _activity_pairs(list(template.activities or []), selected.field_values)
+
+    TILE_ORDER = ['serial_tag_number', 'model_number', 'manufacturer', 'test_date']
+    by_slug = {}
+    rest = []
+    for label, slug, value in activity_pairs_value:
+        if slug in TILE_ORDER and value not in (None, ''):
+            by_slug[slug] = {'label': label, 'value': value}
+        else:
+            rest.append({'label': label, 'value': value})
+    tiles = [by_slug[s] for s in TILE_ORDER if s in by_slug]
+
     return render(request, 'core/equipment_logs/record.html', {
         'year': year,
         'template': template,
         'selected': selected,
         'unlock': unlock,
-        'activity_pairs': _activity_pairs(list(template.activities or []), selected.field_values),
+        'activity_pairs': activity_pairs_value,
+        'tiles': tiles,
+        'details': rest,
+        'test_columns': list(selected.columns or template.columns or []),
         'sheet_html': sheet_html,
         'prev_pk': ids[idx - 1] if idx > 0 else None,
         'next_pk': ids[idx + 1] if idx < len(ids) - 1 else None,
